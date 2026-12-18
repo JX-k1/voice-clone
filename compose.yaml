@@ -1,0 +1,36 @@
+name: voice-clone
+x-common: &common
+  DATA_DIR: /data
+  MIN_FREE_GB: 20
+services:
+  api:
+    build: {context: ., target: api}
+    environment:
+      <<: *common
+      ADMIN_KEY: ${ADMIN_KEY:?missing ADMIN_KEY}
+    restart: unless-stopped
+    volumes: ["./data:/data"]
+    ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
+  worker:
+    build: {context: ., target: worker}
+    image: local/voice-worker:1
+    environment:
+      <<: *common
+      KEEP_DAYS: 30
+      HF_HUB_OFFLINE: 1
+      OMP_NUM_THREADS: 4
+    network_mode: none
+    restart: unless-stopped
+    volumes: ["./data:/data","./models:/models:ro"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${GPU_UUID:?missing GPU_UUID}"]
+              capabilities: [gpu]
+  web:
+    build: {context: ., target: web}
+    depends_on: [api]
+    restart: unless-stopped
+    ports: ["127.0.0.1:${WEB_PORT:-8080}:80"]

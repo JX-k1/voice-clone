@@ -1,0 +1,30 @@
+<main v-if="!status" class="login">
+<form @submit.prevent="login"><b class="logo">◖)))　声库</b><h1>语音工作台</h1><p>输入管理员或用户密钥登录</p><input v-model.trim="token" required type="password" placeholder="API Key"><el-button native-type="submit" type="primary" :loading="busy">进入工作台</el-button></form></main>
+<template v-else>
+<header><b class="logo">◖)))　声库</b><span :class="{ok:status.worker}">{{status.worker?'● 推理在线':'○ 推理未连接'}}</span><button @click="logout">退出</button></header>
+<main><nav><button v-for="(s,i) in ['语音合成','音色库','合成任务','系统与密钥']" :class="{active:i===tab}" @click="tab=i">{{s}}</button></nav>
+<section v-if="tab===0" class="grid">
+<article><small>TEXT TO SPEECH</small><h2>合成文本</h2><textarea v-model="text" maxlength="20000" placeholder="输入想要朗读的文字，长文本将自动分段合成。"></textarea><p>{{text.length}} / 20,000 字</p></article>
+<article><small>VOICE</small><h2>声音设置</h2>
+<select v-if="ready.length" v-model="id"><option v-for="v in ready" :value="v.voice_id">{{v.name}}</option></select>
+<button v-if="id" @click="play('voices/'+id+'/preview')">▶ 试听音色</button><button v-else @click="tab=1">＋ 添加第一个音色</button>
+<p>语速　{{speed.toFixed(1)}} ×</p><el-slider v-model="speed" :min=".5" :max="2" :step=".1"/>
+<p>音量　{{Math.round(volume*100)}}%</p><el-slider v-model="volume" :max="2" :step=".1"/>
+<el-button type="primary" :loading="busy" :disabled="!id||!text.trim()||!status.worker" @click="speech">生成 MP3</el-button></article></section>
+<section v-show="tab===1" class="grid"><article><h2>我的音色</h2><p v-if="!voices.length">还没有音色，请先提交一段录音。</p>
+<div class="row" v-for="v in voices"><strong>{{v.name}}</strong>{{labels[v.status]}} · {{v.public?'共享':'私有'}}<code>{{v.voice_id}}</code>
+<button v-if="v.status==='ready'" @click="play('voices/'+v.voice_id+'/preview')">试听</button>
+<template v-if="status.admin||!v.public"><button @click="edit(v)">改名</button><button @click="del('voices/'+v.voice_id)">删除</button></template></div></article>
+<article><h2>新增音色</h2><form @submit.prevent="upload($event.target)">
+<input name="name" maxlength="60" required placeholder="音色名称"><p>3–30 秒单人录音，最大 20 MB</p>
+<input type="file" accept="audio/*" name="audio" @change="file=null"><button type="button" @click="record">{{rec?'停止录音':file?'重新录音（将使用录制文件）':'使用麦克风录音'}}</button>
+<textarea name="reference_text" maxlength="1000" placeholder="录音原文，留空使用中文自动识别"></textarea>
+<label v-if="status.admin"><input type="checkbox" name="public"> 共享给所有用户</label>
+<label><input type="checkbox" name="authorized" required> 我有权克隆并使用此声音</label>
+<el-button type="primary" native-type="submit" :disabled="rec" :loading="busy">创建音色</el-button></form></article></section>
+<article v-if="tab===2"><h2>合成任务 · {{status.queued}} 个待完成</h2><p v-if="!jobs.length">暂无任务</p>
+<div class="row" v-for="j in jobs"><strong>{{j.kind==='clone'?'声音克隆':'语音合成'}} · {{voices.find(v=>v.voice_id===j.voice)?.name||'已删除'}}</strong>
+{{new Date(j.created*1000).toLocaleString()}}　{{labels[j.status]}} {{j.progress}}%　{{j.error}}
+<button v-if="j.url" @click="play(j.url)">▶ 播放</button><button v-if="j.url&&j.kind==='tts'" @click="play(j.url,true)">下载 MP3</button><button v-if="['pending','processing'].includes(j.status)" @click="del('tts/tasks/'+j.task_id)">取消</button></div></article>
+<article v-if="tab===3"><h2>服务器状态</h2><p v-if="status.worker">{{status.worker.gpu}} · 可用显存 {{status.worker.free_mb}} / {{status.worker.total_mb}} MiB</p><p>磁盘可用 {{status.free_gb}} GB</p><template v-if="status.admin"><h2>用户密钥</h2><button @click="edit()">＋ 新建密钥</button><div class="row" v-for="k in keys">{{k.name}}<button @click="del('keys/'+k.id)">撤销</button></div></template></article>
+<audio v-if="url" :src="url" controls autoplay></audio></main></template>

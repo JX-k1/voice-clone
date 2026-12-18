@@ -1,0 +1,11 @@
+.env
+.venv/
+*.log
+data/
+models/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+web/dist/
+web/node_modules/
+*.zip

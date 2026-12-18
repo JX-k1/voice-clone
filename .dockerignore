@@ -1,0 +1,10 @@
+**
+!api.py
+!worker.py
+!core.py
+!requirements.txt
+!nginx.conf
+!web/
+!web/*
+web/node_modules
+web/dist
