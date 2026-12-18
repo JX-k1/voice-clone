@@ -10,7 +10,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg git buil
 ARG COSY_REF=main
 RUN git clone --recursive --depth 1 --branch "$COSY_REF" https://github.com/QwenAudio/CosyVoice.git /opt/cosy && git -C /opt/cosy rev-parse HEAD >/opt/cosy-revision
 WORKDIR /opt/cosy
-RUN pip install 'pip<25' 'setuptools<80' wheel && sed -E '/^(deepspeed|tensorrt|gradio|fastapi|grpcio|uvicorn|--extra-index-url)/d' requirements.txt > /tmp/req.txt && pip install --no-cache-dir -r /tmp/req.txt funasr==1.2.6 'huggingface-hub<1' 'ruamel.yaml<0.19' 'setuptools<80'
+# Whisper 20231117 imports pkg_resources inside pip's isolated build environment.
+RUN python -m pip install pip==24.2 setuptools==79.0.1 wheel==0.45.1 && \
+    echo 'setuptools==79.0.1' > /tmp/build-constraints.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    sed -E '/^(deepspeed|tensorrt|gradio|fastapi|grpcio|uvicorn|--extra-index-url)/d' requirements.txt > /tmp/req.txt && \
+    PIP_CONSTRAINT=/tmp/build-constraints.txt python -m pip install \
+    -r /tmp/req.txt funasr==1.2.6 'huggingface-hub<1' 'ruamel.yaml<0.19'
 ENV PYTHONPATH=/opt/cosy:/opt/cosy/third_party/Matcha-TTS PYTHONUNBUFFERED=1
 WORKDIR /srv
 COPY worker.py core.py ./
