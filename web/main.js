@@ -23,14 +23,16 @@ function compare(){return act(async()=>{
  const chosen=settings()
  const payload={voice_id:id.value,text:Array.from(text.value.trim()).slice(0,100).join(''),speed:speed.value,volume:volume.value}
  excerpt.value=payload.text
- samples.value=[]
+ samples.value=[];results.value=[]
  const title=(status.value.emotions[emotion.value]||'原始')+' · '+(status.value.styles[chosen.style]||'默认风格')
  for(const [name,options] of [['原始克隆',{smart_pause:false}],['自然聊天',{emotion:'natural',style:'chat',mode:'instruct'}],[title,chosen]]){
    const out=await api('tts/tasks','POST',{...payload,...options})
    samples.value.push({name,id:out.task_id})
  }
 })}
-const results=computed(()=>samples.value.map(s=>({...s,job:jobs.value.find(j=>j.task_id===s.id)})))
+const results=ref([]),page=ref(1),total=ref(0),pageSize=20
+const pages=computed(()=>Math.max(1,Math.ceil(total.value/pageSize)))
+function changePage(target){return act(async()=>{page.value=target})}
 let recorder,session=0
 async function api(path,method='GET',body){
  const headers={Authorization:'Bearer '+token.value}
@@ -40,15 +42,21 @@ async function api(path,method='GET',body){
  return res.headers.get('content-type')?.includes('audio/')?res.blob():res.json()
 }
 async function refresh(){
- const n=session
- const [s,v,j]=await Promise.all(['system/status','voices','tts/tasks'].map(p=>api(p)))
+ const n=++session
+ const [s,v,j]=await Promise.all(['system/status','voices',`tts/tasks?page=${page.value}&page_size=${pageSize}`].map(p=>api(p)))
  const k=s.admin?await api('keys'):[]
+ const comparisons=await Promise.all(samples.value.map(async sample=>{
+   const job=j.items.find(item=>item.task_id===sample.id) || await api('tts/tasks/'+sample.id).catch(()=>null)
+   return {...sample,job}
+ }))
  if(n!==session)return
- status.value=s;voices.value=v;jobs.value=j;keys.value=k
+ results.value=comparisons;page.value=j.page;total.value=j.total
+ status.value=s;voices.value=v;jobs.value=j.items;keys.value=k
  if(!ready.value.some(x=>x.voice_id===id.value))id.value=ready.value[0]?.voice_id||''
 }
 async function act(fn){
  if(busy.value)return
+ ++session
  busy.value=true
  try{await fn();await refresh()}catch(e){if(e instanceof Error)ElMessage.error(e.message)}
  finally{busy.value=false}
@@ -56,13 +64,13 @@ async function act(fn){
 setInterval(()=>{if(status.value&&!busy.value)refresh().catch(()=>{status.value=null})},4000)
 function speech(){return act(async()=>{
  await api('tts/tasks','POST',{voice_id:id.value,text:text.value,speed:speed.value,volume:volume.value,...settings()})
- tab.value=2;ElMessage.success('任务已提交')
+ page.value=1;tab.value=2;ElMessage.success('任务已提交')
 })}
 function upload(form){return act(async()=>{
  const data=new FormData(form)
  if(file.value)data.set('audio',file.value,'record.webm')
  if(!data.get('audio')?.size)throw Error('请选择录音')
- await api('voices/clone','POST',data);form.reset();parent.value='';file.value=null;ElMessage.success('音色已提交，可在任务中查看进度')
+ await api('voices/clone','POST',data);page.value=1;form.reset();parent.value='';file.value=null;ElMessage.success('音色已提交，可在任务中查看进度')
 })}
 async function record(){
  if(rec.value){recorder.stop();return}
@@ -88,5 +96,5 @@ function edit(v){return act(async()=>{
  const out=await api(v?'voices/'+v.voice_id:'keys',v?'PATCH':'POST',data)
  if(!v)await ElMessageBox.alert(out.token,'请复制密钥，仅显示一次')
 })}
-return {emotion,style,level,instruction,smart,mode,parent,compare,results,excerpt,hasRef,variantName,token,status,tab,voices,jobs,keys,id,text,speed,volume,busy,url,rec,file,ready,labels,login:()=>act(async()=>{}),logout:()=>location.reload(),speech,upload,record,play,del,edit}
+return {page,total,pages,changePage,emotion,style,level,instruction,smart,mode,parent,compare,results,excerpt,hasRef,variantName,token,status,tab,voices,jobs,keys,id,text,speed,volume,busy,url,rec,file,ready,labels,login:()=>act(async()=>{}),logout:()=>location.reload(),speech,upload,record,play,del,edit}
 }}).mount('#app')

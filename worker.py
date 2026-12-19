@@ -7,7 +7,7 @@ import time
 import traceback
 import wave
 
-from core import ROOT, db, init, low_disk
+from core import MP3_TTL, ROOT, db, init, low_disk
 from expression import directive, gap
 
 
@@ -228,15 +228,34 @@ def process(engine):
     return True
 
 
-def cleanup():
-    cutoff = time.time() - 86400 * int(os.getenv("KEEP_DAYS", "30"))
+def expire_audio():
+    with db() as c:
+        due = c.execute(
+            "SELECT id FROM jobs WHERE kind='tts' AND status='completed' AND finished<=?",
+            (time.time() - MP3_TTL,),
+        ).fetchall()
+    expired = []
+    for (j,) in due:
+        try:
+            (ROOT / (j + ".mp3")).unlink(missing_ok=True)
+        except OSError:
+            traceback.print_exc()
+            continue
+        expired.append((j,))
+    if expired:
+        with db(True) as c:
+            c.executemany(
+                "UPDATE jobs SET status='expired',parts='[]' WHERE id=?",
+                expired,
+            )
+
+
+def cleanup_history():
+    now = time.time()
+    history_cutoff = now - 86400 * (int(os.getenv("KEEP_DAYS", "30")) + 1)
     with db(True) as c:
-        c.execute(
-            "UPDATE jobs SET status='expired',parts='[]' WHERE kind='tts' AND status='completed' AND finished<?",
-            (cutoff,),
-        )
         jobs = c.execute(
-            "SELECT id,status FROM jobs WHERE status IN ('expired','failed','cancelled')"
+            "SELECT id FROM jobs WHERE status IN ('failed','cancelled')"
         ).fetchall()
         deleted = c.execute("SELECT id FROM voices WHERE status='deleted'").fetchall()
         c.execute(
@@ -244,13 +263,27 @@ def cleanup():
         )
         c.execute(
             "DELETE FROM jobs WHERE status IN ('expired','cancelled','failed') AND finished<?",
-            (cutoff - 86400,),
+            (history_cutoff,),
         )
-    for j, s in jobs:
+    for (j,) in jobs:
         shutil.rmtree(ROOT / j, ignore_errors=True)
         (ROOT / (j + ".mp3")).unlink(missing_ok=True)
     for (v,) in deleted:
         shutil.rmtree(ROOT / v, ignore_errors=True)
+
+
+def cleanup():
+    expire_audio()
+    cleanup_history()
+
+
+def audio_cleanup_loop():
+    while True:
+        try:
+            expire_audio()
+        except Exception:
+            traceback.print_exc()
+        time.sleep(60)
 
 
 def heartbeat():
@@ -288,12 +321,13 @@ if __name__ == "__main__":
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     init()
     recover()
+    threading.Thread(target=audio_cleanup_loop, daemon=True).start()
     engine = Engine()
     threading.Thread(target=heartbeat, daemon=True).start()
     next_gc = 0
     while True:
         if time.time() >= next_gc:
-            cleanup()
+            cleanup_history()
             next_gc = time.time() + 60
         if not process(engine):
             time.sleep(0.35)

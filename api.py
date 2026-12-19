@@ -5,12 +5,12 @@ import shutil
 import time
 from typing import Literal
 
-from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
-from core import ROOT, db, digest, enqueue, init, segments, uid
+from core import MP3_TTL, ROOT, db, digest, enqueue, init, segments, uid
 from expression import EMOTIONS, STYLES, split_text
 
 init()
@@ -299,7 +299,7 @@ def submit(body: Speech, u=user_dependency):
                 body.speed,
                 body.volume,
                 options,
-                time.time() - 86400,
+                time.time() - MP3_TTL,
             ),
         ).fetchone()
         if cached and (ROOT / (cached[0] + ".mp3")).is_file():
@@ -316,6 +316,13 @@ def describe(row):
     d["expression"] = json.loads(d.pop("options"))
     d["task_id"] = d.pop("id")
     d["progress"] = 100 * d["done"] // d["total"]
+    finished = d.pop("finished")
+    if (
+        d["kind"] == "tts"
+        and d["status"] == "completed"
+        and finished <= time.time() - MP3_TTL
+    ):
+        d["status"] = "expired"
     if d["status"] == "completed":
         d["url"] = (
             "/api/v1/audio/" + d["task_id"] + ".mp3"
@@ -325,20 +332,39 @@ def describe(row):
     return d
 
 
-query = "SELECT id,options,owner,voice,kind,status,done,total,error,created FROM jobs WHERE (owner=? OR ?='admin')"
+visible_jobs = " FROM jobs WHERE (owner=? OR ?='admin')"
+query = (
+    "SELECT id,options,owner,voice,kind,status,done,total,error,created,finished"
+    + visible_jobs
+)
 
 
 @r.get("/tts/tasks")
-def history(u=user_dependency):
+def history(
+    page: int | None = Query(None, ge=1),
+    page_size: int = Query(20, ge=1, le=150),
+    u=user_dependency,
+):
     with db() as c:
-        return [
+        # Preserve the original array response for clients without pagination.
+        if page is None:
+            page_size, offset = 150, 0
+        else:
+            c.execute("BEGIN")
+            total = c.execute("SELECT count(*)" + visible_jobs, (u, u)).fetchone()[0]
+            page = min(page, max(1, (total + page_size - 1) // page_size))
+            offset = (page - 1) * page_size
+        items = [
             describe(x)
             for x in c.execute(
                 query
-                + " ORDER BY status IN ('pending','processing') DESC,created DESC LIMIT 150",
-                (u, u),
+                + " ORDER BY status IN ('pending','processing') DESC,created DESC,id DESC LIMIT ? OFFSET ?",
+                (u, u, page_size, offset),
             )
         ]
+        if page is None:
+            return items
+        return {"items": items, "total": total, "page": page, "page_size": page_size}
 
 
 @r.get("/tts/tasks/{j}")

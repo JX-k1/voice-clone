@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(os.getenv("DATA_DIR", "data")).resolve()
 ROOT.mkdir(exist_ok=True, parents=True)
+MP3_TTL = 24 * 60 * 60
 
 
 def uid():

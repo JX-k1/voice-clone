@@ -57,6 +57,12 @@ def test_flow():
     process(Stub())
     assert a.get(j).json()["done"] == 1
     assert b.get(j).status_code == 404
+    first = a.get("tts/tasks?page=1&page_size=2").json()
+    second = a.get("tts/tasks?page=2&page_size=2").json()
+    assert first["total"] == 4
+    assert first["items"] + second["items"] == a.get("tts/tasks").json()
+    assert b.get("tts/tasks?page=1").json()["total"] == 1
+    assert a.get("tts/tasks?page=0").status_code == 422
     process(Stub())
     assert b.get(k).json()["status"] == "completed"
     with db(True) as c:
@@ -83,6 +89,15 @@ def test_flow():
     assert a.post("tts/tasks", json=data).json()["cached"]
     assert a.post("tts", json={**data, "text": " " * 50}).status_code == 422
     assert b.post("tts", json={**data, "text": "语" * 301}).status_code == 422
+    with db(True) as c:
+        c.execute("UPDATE jobs SET finished=? WHERE kind='tts'", (time.time() - 86401,))
+    assert a.get(j).json()["status"] == "expired"
+    assert "url" not in a.get(j).json()
+    assert a.get("audio/" + url.split("/")[-1]).status_code == 404
+    assert (ROOT / url.split("/")[-1]).exists()
+    cleanup()
+    assert not (ROOT / url.split("/")[-1]).exists()
+    assert a.get("voices/" + v + "/preview").is_success
     with db(True) as c:
         c.execute("UPDATE jobs SET finished=1 WHERE kind='tts'")
     cleanup()

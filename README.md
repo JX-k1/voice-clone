@@ -50,10 +50,11 @@ curl -H "$AUTH" "$BASE/tts/tasks/替换为任务ID"
 curl -f -H "$AUTH" "$BASE/audio/替换为任务ID.mp3" -o output.mp3
 ~~~
 
+- GET /tts/tasks?page=1&page_size=20 按页返回 items、total、page 和 page_size，每页 1 至 150 条，超出末页时返回最后一页。不传 page 时兼容原数组格式，最多返回 150 条。
 - POST /tts/tasks 最长 20000 字，返回 task_id。查询状态为 completed 后按 url 下载，路径已含 /api/v1，下载同样需要 Bearer 认证。克隆任务通过相同查询接口跟踪。DELETE /tts/tasks/{id} 可取消等待或执行中任务，当前 GPU 分段可能继续计算，完成后丢弃。
 - POST /tts 最长 300 字，默认返回完整音频，response_format 设为 url 可返回任务 JSON。若等待 120 秒仍未完成，将返回 HTTP 202 和 task_id。客户端应先检查状态码及 Content-Type，再写入音频文件。
 - 单用户最多 10 个活动任务，全局 100 个。按任务轮转，每次最多 150 字。失败最多重试两次。已完成的同一用户同参数请求在 24 小时内可复用结果。进度按分段计。若要比较性能，使用不同文本避开缓存。
-- 录音上限 20 MiB。可选 reference_text 必须与录音一致。音色改名用 PATCH /voices/{id} 的 name 表单字段。删除音色后立即禁止使用并取消未完成任务，worker 下一次清理时删除其录音和特征。已完成的 MP3 独立保留，默认 30 天。过期清理由 worker 周期执行，磁盘不足 20 GiB 时拒绝新任务。
+- 录音上限 20 MiB。可选 reference_text 必须与录音一致。音色改名用 PATCH /voices/{id} 的 name 表单字段。删除音色后立即禁止使用并取消未完成任务，worker 下一次清理时删除其录音和特征。合成 MP3 自任务完成起保留 24 小时，到期停止下载，缓存命中不会续期。KEEP_DAYS 只影响任务记录清理，音色试听不受影响。过期清理由 worker 周期执行，磁盘不足 20 GiB 时拒绝新任务。
 - 服务数据为明文文件，限制 data、models 和 .env 的读取权限，只安装可信模型。推理日志可能包含文本。生产环境应按业务要求设置访问控制、备份与日志保留。
 
 ## 运维

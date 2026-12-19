@@ -41,10 +41,15 @@
 <label v-if="status.admin&&!parent"><input type="checkbox" name="public"> 共享给所有用户</label>
 <label><input type="checkbox" name="authorized" required> 我有权克隆并使用此声音</label>
 <el-button type="primary" native-type="submit" :disabled="rec" :loading="busy">{{parent?"添加录音":"创建音色"}}</el-button></form></article></section>
-<article v-if="tab===2"><h2>合成任务 · {{status.queued}} 个待完成</h2><p v-if="!jobs.length">暂无任务</p>
-<div class="row" v-for="j in jobs"><strong>{{j.kind==='clone'?'声音克隆':'语音合成'}} · {{variantName(j)}}</strong>
+<article v-if="tab===2"><h2>合成任务 · {{status.queued}} 个待完成</h2><p>共 {{total}} 条任务 · 合成 MP3 自完成起保留 24 小时，请及时下载。</p><p v-if="!jobs.length">暂无任务</p>
+<div class="row" v-for="j in jobs" :key="j.task_id"><strong>{{j.kind==='clone'?'声音克隆':'语音合成'}} · {{variantName(j)}}</strong>
 <span v-if="j.kind==='tts'">{{status.emotions[j.expression?.emotion]||'原始'}} · {{status.styles[j.expression?.style]||'默认风格'}}</span>
 {{new Date(j.created*1000).toLocaleString()}}　{{labels[j.status]}} {{j.progress}}%　{{j.error}}
-<button v-if="j.url" @click="play(j.url)">▶ 播放</button><button v-if="j.url&&j.kind==='tts'" @click="play(j.url,true)">下载 MP3</button><button v-if="['pending','processing'].includes(j.status)" @click="del('tts/tasks/'+j.task_id)">取消</button></div></article>
+<button v-if="j.url" @click="play(j.url)">▶ 播放</button><button v-if="j.url&&j.kind==='tts'" @click="play(j.url,true)">下载 MP3</button><button v-if="['pending','processing'].includes(j.status)" @click="del('tts/tasks/'+j.task_id)">取消</button></div>
+<div v-if="pages>1" class="row pager">
+<button :disabled="busy||page===1" @click="changePage(page-1)">上一页</button>
+<span>第 {{page}} / {{pages}} 页</span>
+<button :disabled="busy||page===pages" @click="changePage(page+1)">下一页</button>
+</div></article>
 <article v-if="tab===3"><h2>服务器状态</h2><p v-if="status.worker">{{status.worker.gpu}} · 可用显存 {{status.worker.free_mb}} / {{status.worker.total_mb}} MiB</p><p>磁盘可用 {{status.free_gb}} GB</p><template v-if="status.admin"><h2>用户密钥</h2><button @click="edit()">＋ 新建密钥</button><div class="row" v-for="k in keys">{{k.name}}<button @click="del('keys/'+k.id)">撤销</button></div></template></article>
 <audio v-if="url" :src="url" controls autoplay></audio></main></template>
