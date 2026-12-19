@@ -8,3 +8,5 @@
 !web/*
 web/node_modules
 web/dist
+
+!expression.py

@@ -83,3 +83,51 @@ npx vite build
 ~~~
 
 本地测试覆盖 API、SQLite 队列、跨用户隔离和 FFmpeg 输出，不能代替真实模型验收。
+
+## V1.1 情绪合成
+
+升级包 voice-clone-v1.1.zip 请在原项目之外解压。确保当前三个服务运行中，使用常规本机 Docker 构建器，待任务完成后执行。脚本先从运行镜像构建本地补丁镜像，短暂停止三个服务，备份原文件与数据库，在数据库副本试迁移，再更新源文件、镜像标签并重建容器。保留 .env、compose.yaml、compose.override.yaml、端口、脚本、模型和录音。无需运行 install.sh。GPU 会重新加载。成功后刷新页面。
+
+~~~bash
+cd /home/jx01/work
+unzip voice-clone-v1.1.zip -d voice-v11
+bash voice-v11/scripts/upgrade-v11.sh /home/jx01/work/voice-clone
+~~~
+
+仅在需要回退时，进入旧项目目录，把下面的目录名换为升级时打印的备份路径。回退会恢复升级前数据库，升级后的任务及新增音色将不再登记。若升级后有写入，务必先备份整个 data 目录。备份中含私有信息，请限制访问。
+
+~~~bash
+cd /home/jx01/work/voice-clone
+b=backup-v11-实际时间戳
+test -s "$b/voice.db" && test -s "$b/images" && test -s "$b/source.tar" || exit 1
+docker compose stop web api worker
+mkdir "$b/after" && mv data/voice.db* "$b/after/" || exit 1
+cp -a "$b"/voice.db* data/
+tar -xf "$b/source.tar"
+while read -r old tag; do docker tag "$old" "$tag"; done < "$b/images"
+docker compose up -d --force-recreate --no-build --pull never
+~~~
+
+### 使用方法
+
+- 先选旧音色，情绪选“温柔”，风格选“朋友交流”。点“生成三版”，试听前 100 字的原始克隆、自然聊天和当前设置。三次提交均计入配额，相同参数可能复用缓存。之后点“生成 MP3”处理全文。
+- 音色库选择“补充录音”，用同一说话人的授权录音创建对应情绪，一种情绪保留一份。共享音色的附加录音也用于共享合成。删除主音色会删除关联录音，删除单个情绪录音会取消依赖它的未完成任务。已生成的 MP3 仍按保留期管理。
+- 在 POST /api/v1/voices/clone 中沿用 name、audio、authorized 和可选 reference_text，同时增加 parent_id 和 emotion 即可补充录音。GET /api/v1/voices 返回 references，child 是试听及删除用的 ID。合成仍传主音色 ID。
+- POST /api/v1/tts 和 POST /api/v1/tts/tasks 均接受下列请求。旧调用默认 original 情绪及智能停顿，设置 smart_pause=false 可恢复原分段及 120 毫秒间隔。网页初始选择 natural。
+~~~json
+{
+  "voice_id": "主音色ID",
+  "text": "听说你明天就回来了？太好了，我去接你！",
+  "emotion": "happy",
+  "mode": "auto",
+  "emotion_level": "medium",
+  "style": "friend",
+  "instruction": "前半句带点惊喜，后半句带着笑意",
+  "smart_pause": true
+}
+~~~
+
+- emotion 支持 original、natural、happy、excited、gentle、sad、angry、surprised、serious、calm、comforting、questioning、custom。custom 必须填写 instruction，最多 200 字。
+- style 支持 default、chat、friend、video、news、story、monologue、advertising、service、education、whisper。emotion_level 支持 low、medium、high。强度通过文字提示引导，实际控制程度取决于参考录音和模型。
+- mode 为 auto 时优先选匹配录音。若无匹配录音或指定风格、强度变化、附加指令，调用 inference_instruct2。instruct 强制使用主录音加指令。reference 只用匹配的录音，不接受额外表达控制。任务详情 expression 返回实际模式和参考 ID。
+- 智能停顿只在分段拼接处补足不足的静音，句内韵律由模型决定。最多 500 段。指令推理会重新读取参考录音以避免旧提示词干扰，耗时可能高于原始模式。建议先试听音色相似度和读音。

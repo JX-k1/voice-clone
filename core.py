@@ -43,7 +43,12 @@ def init():
         CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,owner TEXT,voice TEXT,kind TEXT,parts TEXT,speed REAL,volume REAL,status TEXT,done INTEGER,total INTEGER,tries INTEGER,error TEXT,created REAL,turn REAL,finished REAL);
         CREATE INDEX IF NOT EXISTS queue ON jobs(status,turn);
         CREATE TABLE IF NOT EXISTS monitor(id INTEGER PRIMARY KEY,stamp REAL,info TEXT);
+        CREATE TABLE IF NOT EXISTS variants(child TEXT PRIMARY KEY,parent TEXT,emotion TEXT);
+        CREATE UNIQUE INDEX IF NOT EXISTS by_emotion ON variants(parent,emotion);
         """)
+        c.execute("BEGIN IMMEDIATE")
+        if "options" not in {row[1] for row in c.execute("PRAGMA table_info(jobs)")}:
+            c.execute("ALTER TABLE jobs ADD COLUMN options TEXT NOT NULL DEFAULT '{}'")
 
 
 def segments(s):
@@ -65,7 +70,7 @@ def low_disk():
     return shutil.disk_usage(ROOT).free < float(os.getenv("MIN_FREE_GB", "1")) * 1024**3
 
 
-def enqueue(c, owner, voice, kind, parts, speed=1, volume=1):
+def enqueue(c, owner, voice, kind, parts, speed=1, volume=1, options="{}"):
     from fastapi import HTTPException
 
     if low_disk():
@@ -79,7 +84,7 @@ def enqueue(c, owner, voice, kind, parts, speed=1, volume=1):
     j = uid()
     now = time.time()
     c.execute(
-        "INSERT INTO jobs VALUES(?,?,?,?,?,?,?,'pending',0,?,0,'',?,?,NULL)",
+        "INSERT INTO jobs VALUES(?,?,?,?,?,?,?,'pending',0,?,0,'',?,?,NULL,?)",
         (
             j,
             owner,
@@ -91,6 +96,7 @@ def enqueue(c, owner, voice, kind, parts, speed=1, volume=1):
             len(parts),
             now,
             now,
+            options,
         ),
     )
     return j

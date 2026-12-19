@@ -2,7 +2,7 @@ FROM python:3.12-slim AS api
 WORKDIR /srv
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY api.py core.py ./
+COPY api.py core.py expression.py ./
 CMD ["uvicorn","api:app","--host","0.0.0.0","--port","8000"]
 
 FROM pytorch/pytorch:2.3.1-cuda12.1-cudnn8-runtime AS worker
@@ -19,7 +19,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     -r /tmp/req.txt funasr==1.2.6 'huggingface-hub<1' 'ruamel.yaml<0.19'
 ENV PYTHONPATH=/opt/cosy:/opt/cosy/third_party/Matcha-TTS PYTHONUNBUFFERED=1
 WORKDIR /srv
-COPY worker.py core.py ./
+COPY worker.py core.py expression.py ./
 CMD ["python","worker.py"]
 
 FROM node:22-alpine AS ui

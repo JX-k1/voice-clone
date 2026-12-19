@@ -90,3 +90,108 @@ def test_flow():
     a.delete("voices/" + v)
     cleanup()
     assert not (ROOT / v).exists()
+
+
+def test_expression():
+    from expression import EMOTIONS, STYLES, gap, split_text
+    from worker import Engine
+
+    a = client(os.environ["ADMIN_KEY"])
+    assert len(EMOTIONS) == 12 and len(STYLES) == 10
+    calls = []
+
+    class Recorded(Stub):
+        def render(self, folder, text, instruction=""):
+            calls.append((folder.name, text, instruction))
+            return super().render(folder, text)
+
+    engine = Recorded()
+    audio = io.BytesIO()
+    with wave.open(audio, "wb") as w:
+        w.setparams((1, 2, 24000, 0, "NONE", ""))
+        w.writeframes(bytes(192000))
+
+    def add(**fields):
+        return a.post(
+            "voices/clone",
+            files={"audio": ("test.wav", audio.getvalue())},
+            data=dict(authorized=True, name="例", **fields),
+        )
+
+    v = add().json()["voice_id"]
+    assert process(engine)
+
+    def post(**fields):
+        return a.post("tts/tasks", json=dict(voice_id=v, text="试试看。", **fields))
+
+    assert post(emotion="unknown").status_code == 422
+    assert post(emotion="custom").status_code == 422
+    assert post(emotion="happy", mode="reference").status_code == 409
+    for params in [
+        dict(emotion="happy"),
+        dict(emotion="happy", emotion_level="high", style="friend"),
+        dict(emotion="custom", instruction="疲惫地说"),
+    ]:
+        assert not post(**params).json().get("cached")
+        assert process(engine)
+        assert calls[-1][2].endswith("<|endofprompt|>")
+        assert post(**params).json()["cached"]
+    tip = calls[-1][2]
+    assert "疲惫" in tip
+    variant = add(parent_id=v, emotion="happy").json()["voice_id"]
+    assert process(engine)
+    assert add(parent_id=v, emotion="happy").status_code == 409
+    assert any(x["references"] for x in a.get("voices").json())
+    assert not post(emotion="happy").json().get("cached")
+    assert process(engine)
+    assert calls[-1] == (variant, "试试看。", "")
+    assert post(emotion="happy", mode="instruct").json()["cached"]
+    j = post(emotion="happy", smart_pause=False).json()["task_id"]
+    assert a.delete("voices/" + variant).is_success
+    assert a.get("tts/tasks/" + j).json()["status"] == "cancelled"
+    assert post(emotion="happy").json()["cached"]
+    assert len(split_text("第一段。\n下一段。")) == 2
+    assert max(map(len, split_text("长" * 401))) <= 150
+    pcm = ROOT / "silence.pcm"
+    pcm.write_bytes(bytes(2400 * 2))
+    assert gap(pcm, pcm, "。", 24000, 1) == 3360
+    assert gap(pcm, pcm, "，", 24000, 1) == 0
+
+    class Model:
+        def inference_instruct2(self, *args, **kwargs):
+            assert args[1] == tip and args[2].endswith("reference.wav")
+            assert kwargs == dict(stream=False)
+            return "frames"
+
+    real = Engine.__new__(Engine)
+    real.model = Model()
+    real.pcm = lambda frames: frames
+    assert real.render(ROOT / v, "试试看。", tip) == "frames"
+    a.delete("voices/" + v)
+    cleanup()
+
+
+def test_legacy_database(tmp_path, monkeypatch):
+    import core
+    import sqlite3
+
+    monkeypatch.setattr(core, "ROOT", tmp_path)
+    with sqlite3.connect(tmp_path / "voice.db") as c:
+        c.executescript("""
+        CREATE TABLE voices(id TEXT PRIMARY KEY,name TEXT,owner TEXT,public INTEGER,ref TEXT,status TEXT,created REAL);
+        CREATE TABLE jobs(id TEXT PRIMARY KEY,owner TEXT,voice TEXT,kind TEXT,parts TEXT,speed REAL,volume REAL,status TEXT,done INTEGER,total INTEGER,tries INTEGER,error TEXT,created REAL,turn REAL,finished REAL);
+        INSERT INTO voices VALUES('old','旧音色','admin',1,'原文','ready',1);
+        INSERT INTO jobs VALUES('oldjob','admin','old','tts','["你好"]',1,1,'pending',0,1,0,'',1,1,NULL);
+        """)
+    c.close()
+    core.init()
+    core.init()
+    a = client(os.environ["ADMIN_KEY"])
+    assert a.get("tts/tasks/oldjob").json()["expression"] == {}
+    assert a.get("voices").json()[0]["references"] == []
+    assert (
+        a.post(
+            "tts/tasks", json={"voice_id": "old", "text": "你好", "emotion": "gentle"}
+        ).status_code
+        == 202
+    )

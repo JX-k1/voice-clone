@@ -8,6 +8,29 @@ createApp({template,components:{ElButton,ElSlider},setup(){
 const token=ref(''),status=ref(null),tab=ref(0),voices=ref([]),jobs=ref([]),keys=ref([]),id=ref(''),text=ref(''),speed=ref(1),volume=ref(1),busy=ref(false),url=ref(''),rec=ref(false),file=ref(null)
 const ready=computed(()=>voices.value.filter(v=>v.status==='ready'))
 const labels={failed:'失败',cancelled:'已取消',processing:'处理中',pending:'排队中',completed:'完成',ready:'可用',expired:'已过期'}
+const emotion=ref('natural'),style=ref('default'),level=ref('medium'),instruction=ref(''),smart=ref(true),mode=ref('auto'),parent=ref(''),samples=ref([]),excerpt=ref('')
+const variants=computed(()=>ready.value.find(v=>v.voice_id===id.value)?.references||[])
+const hasRef=computed(()=>variants.value.some(r=>r.status==='ready'&&r.emotion===emotion.value))
+const variantName=j=>voices.value.find(v=>v.voice_id===j.voice)?.name || voices.value.find(v=>v.references?.some(r=>r.child===j.voice))?.name || '已删除'
+function settings(){
+ if(emotion.value==='original')return {emotion:'original',smart_pause:smart.value}
+ if(mode.value==='reference'&&emotion.value!=='custom')return {emotion:emotion.value,mode:'reference',smart_pause:smart.value}
+ const tip=instruction.value.trim()
+ if(emotion.value==='custom'&&!tip)throw Error('请填写自定义指令')
+ return {emotion:emotion.value,emotion_level:level.value,style:style.value,smart_pause:smart.value,mode:emotion.value==='custom'?'instruct':mode.value,instruction:tip}
+}
+function compare(){return act(async()=>{
+ const chosen=settings()
+ const payload={voice_id:id.value,text:Array.from(text.value.trim()).slice(0,100).join(''),speed:speed.value,volume:volume.value}
+ excerpt.value=payload.text
+ samples.value=[]
+ const title=(status.value.emotions[emotion.value]||'原始')+' · '+(status.value.styles[chosen.style]||'默认风格')
+ for(const [name,options] of [['原始克隆',{smart_pause:false}],['自然聊天',{emotion:'natural',style:'chat',mode:'instruct'}],[title,chosen]]){
+   const out=await api('tts/tasks','POST',{...payload,...options})
+   samples.value.push({name,id:out.task_id})
+ }
+})}
+const results=computed(()=>samples.value.map(s=>({...s,job:jobs.value.find(j=>j.task_id===s.id)})))
 let recorder,session=0
 async function api(path,method='GET',body){
  const headers={Authorization:'Bearer '+token.value}
@@ -32,14 +55,14 @@ async function act(fn){
 }
 setInterval(()=>{if(status.value&&!busy.value)refresh().catch(()=>{status.value=null})},4000)
 function speech(){return act(async()=>{
- await api('tts/tasks','POST',{voice_id:id.value,text:text.value,speed:speed.value,volume:volume.value})
+ await api('tts/tasks','POST',{voice_id:id.value,text:text.value,speed:speed.value,volume:volume.value,...settings()})
  tab.value=2;ElMessage.success('任务已提交')
 })}
 function upload(form){return act(async()=>{
  const data=new FormData(form)
  if(file.value)data.set('audio',file.value,'record.webm')
  if(!data.get('audio')?.size)throw Error('请选择录音')
- await api('voices/clone','POST',data);form.reset();file.value=null;ElMessage.success('音色已提交，可在任务中查看进度')
+ await api('voices/clone','POST',data);form.reset();parent.value='';file.value=null;ElMessage.success('音色已提交，可在任务中查看进度')
 })}
 async function record(){
  if(rec.value){recorder.stop();return}
@@ -65,5 +88,5 @@ function edit(v){return act(async()=>{
  const out=await api(v?'voices/'+v.voice_id:'keys',v?'PATCH':'POST',data)
  if(!v)await ElMessageBox.alert(out.token,'请复制密钥，仅显示一次')
 })}
-return {token,status,tab,voices,jobs,keys,id,text,speed,volume,busy,url,rec,file,ready,labels,login:()=>act(async()=>{}),logout:()=>location.reload(),speech,upload,record,play,del,edit}
+return {emotion,style,level,instruction,smart,mode,parent,compare,results,excerpt,hasRef,variantName,token,status,tab,voices,jobs,keys,id,text,speed,volume,busy,url,rec,file,ready,labels,login:()=>act(async()=>{}),logout:()=>location.reload(),speech,upload,record,play,del,edit}
 }}).mount('#app')

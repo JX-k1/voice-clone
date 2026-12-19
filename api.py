@@ -11,12 +11,13 @@ from fastapi.security import HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
 from core import ROOT, db, digest, enqueue, init, segments, uid
+from expression import EMOTIONS, STYLES, split_text
 
 init()
 secret = os.environ["ADMIN_KEY"]
 if len(secret) < 24:
     raise RuntimeError("ADMIN_KEY must have at least 24 characters")
-app = FastAPI(title="声库", version="1.0")
+app = FastAPI(title="声库", version="1.1")
 r = APIRouter(prefix="/api/v1")
 
 
@@ -77,6 +78,8 @@ def status(u=user_dependency):
         m = c.execute("SELECT stamp,info FROM monitor").fetchone()
         return {
             "admin": u == "admin",
+            "emotions": {k: v[0] for k, v in EMOTIONS.items()},
+            "styles": {k: v[0] for k, v in STYLES.items()},
             "worker": json.loads(m[1]) if m and time.time() - m[0] < 35 else None,
             "free_gb": round(shutil.disk_usage(ROOT).free / 1024**3, 1),
             "queued": c.execute(
@@ -97,10 +100,18 @@ def voice(c, v, u):
 @r.get("/voices")
 def voices(u=user_dependency):
     with db() as c:
-        return c.execute(
-            "SELECT id AS voice_id,name,status,public,created FROM voices WHERE status!='deleted' AND (public=1 OR owner=? OR ?='admin') ORDER BY created DESC",
+        rows = c.execute(
+            "SELECT id AS voice_id,name,status,public,created FROM voices WHERE id NOT IN (SELECT child FROM variants) AND status!='deleted' AND (public=1 OR owner=? OR ?='admin') ORDER BY created DESC",
             (u, u),
         ).fetchall()
+
+        refs = {}
+        for item in c.execute(
+            "SELECT parent,child,emotion,status FROM variants JOIN voices ON voices.id=child WHERE owner=? OR public=1 OR ?='admin'",
+            (u, u),
+        ):
+            refs.setdefault(item["parent"], []).append(dict(item))
+        return [dict(row, references=refs.get(row["voice_id"], [])) for row in rows]
 
 
 @r.post("/voices/clone", status_code=202)
@@ -109,12 +120,17 @@ def clone(
     name: str = Form(min_length=1, max_length=60),
     reference_text: str = Form("", max_length=1000),
     public: bool = Form(False),
+    parent_id: str = Form(""),
+    emotion: str = Form(""),
     authorized: bool = Form(False),
     u=user_dependency,
 ):
     check(authorized and name.strip(), 422, "请确认声音授权并填写名称")
     check(not public or u == "admin", 403, "仅管理员可以共享")
     check(audio.size and audio.size <= 20 * 1024**2, 413, "录音应在 20MB 以内")
+    check(bool(parent_id) == bool(emotion), 422, "请同时指定主音色和情绪")
+    if parent_id:
+        check(emotion in EMOTIONS and emotion != "custom", 422, "请选择具体情绪")
     v = uid()
     folder = ROOT / v
     folder.mkdir()
@@ -122,9 +138,31 @@ def clone(
         with (folder / "source").open("wb") as f:
             shutil.copyfileobj(audio.file, f)
         with db(True) as c:
+            owner = u
+            if parent_id:
+                parent = voice(c, parent_id, u)
+                check(parent["owner"] == u or u == "admin", 403)
+                check(
+                    parent["status"] == "ready"
+                    and not c.execute(
+                        "SELECT 1 FROM variants WHERE child=?", (parent_id,)
+                    ).fetchone(),
+                    409,
+                    "主音色尚未就绪或已是情绪录音",
+                )
+                check(
+                    not c.execute(
+                        "SELECT 1 FROM variants WHERE parent=? AND emotion=?",
+                        (parent_id, emotion),
+                    ).fetchone(),
+                    409,
+                    "该情绪已有录音，请先删除原录音",
+                )
+                public, owner = parent["public"], parent["owner"]
+                c.execute("INSERT INTO variants VALUES(?,?,?)", (v, parent_id, emotion))
             c.execute(
                 "INSERT INTO voices VALUES(?,?,?,?,?,'processing',?)",
-                (v, name.strip(), u, public, reference_text.strip(), time.time()),
+                (v, name.strip(), owner, public, reference_text.strip(), time.time()),
             )
             j = enqueue(
                 c, u, v, "clone", ["你好，这是我的声音。欢迎使用语音合成服务。"]
@@ -164,17 +202,30 @@ def rename(v: str, name: str = Form(min_length=1, max_length=60), u=user_depende
 def remove(v: str, u=user_dependency):
     with db(True) as c:
         check(voice(c, v, u)["owner"] == u or u == "admin", 403)
-        c.execute("UPDATE voices SET status='deleted',ref='',name='' WHERE id=?", (v,))
-        c.execute(
-            "UPDATE jobs SET status='cancelled',finished=? WHERE voice=? AND status IN ('pending','processing')",
-            (time.time(), v),
-        )
+        ids = [v] + [
+            r[0] for r in c.execute("SELECT child FROM variants WHERE parent=?", (v,))
+        ]
+        for vid in ids:
+            c.execute(
+                "UPDATE voices SET status='deleted',ref='',name='' WHERE id=?", (vid,)
+            )
+            c.execute(
+                "UPDATE jobs SET status='cancelled',finished=? WHERE (voice=? OR json_extract(options,'$.reference_id')=?) AND status IN ('pending','processing')",
+                (time.time(), vid, vid),
+            )
+        c.execute("DELETE FROM variants WHERE child=? OR parent=?", (v, v))
     return {"ok": True}
 
 
 class Speech(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     voice_id: str
+    emotion: str = "original"
+    style: str = "default"
+    emotion_level: Literal["low", "medium", "high"] = "medium"
+    instruction: str = Field("", max_length=200)
+    smart_pause: bool = True
+    mode: Literal["auto", "instruct", "reference"] = "auto"
     text: str = Field(min_length=1, max_length=20000)
     speed: float = Field(default=1, ge=0.5, le=2)
     volume: float = Field(default=1, ge=0, le=2)
@@ -184,15 +235,70 @@ class Speech(BaseModel):
 def submit(body: Speech, u=user_dependency):
     with db(True) as c:
         check(voice(c, body.voice_id, u)["status"] == "ready", 409, "音色尚未就绪")
-        parts = segments(body.text)
+        check(
+            not c.execute(
+                "SELECT 1 FROM variants WHERE child=?", (body.voice_id,)
+            ).fetchone(),
+            422,
+            "请使用主音色 ID",
+        )
+        check(body.emotion == "original" or body.emotion in EMOTIONS, 422, "未知情绪")
+        check(body.style == "default" or body.style in STYLES, 422, "未知风格")
+        check(
+            body.emotion != "custom" or body.instruction, 422, "自定义情绪需要填写指令"
+        )
+        check("<|" not in body.instruction, 422, "指令不能包含模型控制符")
+        check(
+            body.mode != "reference"
+            or (
+                not body.instruction
+                and body.style == "default"
+                and body.emotion != "custom"
+                and body.emotion_level == "medium"
+            ),
+            422,
+            "仅录音模式不接受指令、风格或强度",
+        )
+        ref = c.execute(
+            "SELECT child FROM variants JOIN voices ON id=child WHERE parent=? AND emotion=? AND status='ready'",
+            (body.voice_id, body.emotion),
+        ).fetchone()
+        if body.mode == "reference" and body.emotion != "original":
+            check(ref, 409, "该情绪尚无可用录音")
+        use_ref = ref and body.mode != "instruct"
+        use_prompt = body.mode != "reference" and (
+            body.instruction
+            or body.style != "default"
+            or body.emotion_level != "medium"
+            or (body.emotion != "original" and not use_ref)
+        )
+        check(
+            body.emotion != "original" or body.emotion_level == "medium",
+            422,
+            "原始模式不支持情绪强度",
+        )
+        check(body.mode != "instruct" or use_prompt, 422, "请选择情绪、风格或填写指令")
+        opts = {
+            "emotion": body.emotion,
+            "style": body.style,
+            "emotion_level": body.emotion_level,
+            "instruction": body.instruction,
+            "smart_pause": body.smart_pause,
+            "mode": "instruct" if use_prompt else "reference",
+            "reference_id": ref[0] if use_ref else body.voice_id,
+        }
+        options = json.dumps(opts, ensure_ascii=False, sort_keys=True)
+        parts = split_text(body.text) if body.smart_pause else segments(body.text)
+        check(len(parts) <= 500, 422, "分段超过 500，请减少换行或关闭智能停顿")
         cached = c.execute(
-            "SELECT id FROM jobs WHERE owner=? AND voice=? AND kind='tts' AND status='completed' AND parts=? AND speed=? AND volume=? AND finished>? ORDER BY finished DESC LIMIT 1",
+            "SELECT id FROM jobs WHERE owner=? AND voice=? AND kind='tts' AND status='completed' AND parts=? AND speed=? AND volume=? AND options=? AND finished>? ORDER BY finished DESC LIMIT 1",
             (
                 u,
                 body.voice_id,
                 json.dumps(parts, ensure_ascii=False),
                 body.speed,
                 body.volume,
+                options,
                 time.time() - 86400,
             ),
         ).fetchone()
@@ -200,13 +306,14 @@ def submit(body: Speech, u=user_dependency):
             return {"task_id": cached[0], "cached": True}
         return {
             "task_id": enqueue(
-                c, u, body.voice_id, "tts", parts, body.speed, body.volume
+                c, u, body.voice_id, "tts", parts, body.speed, body.volume, options
             )
         }
 
 
 def describe(row):
     d = dict(row)
+    d["expression"] = json.loads(d.pop("options"))
     d["task_id"] = d.pop("id")
     d["progress"] = 100 * d["done"] // d["total"]
     if d["status"] == "completed":
@@ -218,7 +325,7 @@ def describe(row):
     return d
 
 
-query = "SELECT id,owner,voice,kind,status,done,total,error,created FROM jobs WHERE (owner=? OR ?='admin')"
+query = "SELECT id,options,owner,voice,kind,status,done,total,error,created FROM jobs WHERE (owner=? OR ?='admin')"
 
 
 @r.get("/tts/tasks")

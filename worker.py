@@ -8,6 +8,7 @@ import traceback
 import wave
 
 from core import ROOT, db, init, low_disk
+from expression import directive, gap
 
 
 def ff(args, source=None):
@@ -37,7 +38,29 @@ class Engine:
             self.asr = AutoModel(model="/models/asr", device="cpu", disable_update=True)
         return self.asr.generate(input=str(path))[0]["text"].strip()
 
-    def render(self, folder, text):
+    def render(self, folder, text, instruction=""):
+        if instruction:
+            # Cached spk2info contains the original prompt, so use WAV directly.
+            frames = self.model.inference_instruct2(
+                text, instruction, str(folder / "reference.wav"), stream=False
+            )
+            return self.pcm(frames)
+        return self.original(folder, text)
+
+    @staticmethod
+    def pcm(frames):
+        result = b"".join(
+            (x["tts_speech"].detach().float().cpu().clamp(-1, 1) * 32767)
+            .short()
+            .numpy()
+            .tobytes()
+            for x in frames
+        )
+        if not result:
+            raise ValueError("未生成有效语音")
+        return result
+
+    def original(self, folder, text):
         import torch
 
         m = self.model
@@ -54,18 +77,9 @@ class Engine:
                 m.add_zero_shot_spk(prompt, str(folder / "reference.wav"), name)
                 torch.save(speakers[name], folder / "features.tmp")
                 (folder / "features.tmp").replace(cache)
-            result = b"".join(
-                (x["tts_speech"].detach().float().cpu().clamp(-1, 1) * 32767)
-                .short()
-                .numpy()
-                .tobytes()
-                for x in m.inference_zero_shot(
-                    text, "", "", zero_shot_spk_id=name, stream=False
-                )
+            return self.pcm(
+                m.inference_zero_shot(text, "", "", zero_shot_spk_id=name, stream=False)
             )
-            if not result:
-                raise ValueError("未生成有效语音")
-            return result
         finally:
             speakers.pop(name, None)
 
@@ -114,7 +128,9 @@ def process(engine):
         clone = row["kind"] == "clone"
         ref = c.execute("SELECT ref FROM voices WHERE id=?", (v,)).fetchone()[0]
         c.execute("UPDATE jobs SET status='processing' WHERE id=?", (j,))
-    folder = ROOT / v
+    opts = json.loads(row["options"])
+    folder = ROOT / opts.get("reference_id", v)
+    parts = json.loads(row["parts"])
     tmp = ROOT / j
     try:
         if low_disk():
@@ -124,7 +140,13 @@ def process(engine):
             ref = prepare(engine, folder, ref)
         part = tmp / f"{n}.pcm"
         if not part.exists():
-            buf = engine.render(folder, json.loads(row["parts"])[n])
+            instruction = directive(opts) if opts.get("mode") == "instruct" else ""
+            text = parts[n].strip()
+            buf = (
+                engine.render(folder, text, instruction)
+                if instruction
+                else engine.render(folder, text)
+            )
             (tmp / "writing").write_bytes(buf)
             (tmp / "writing").replace(part)
         last = n + 1 == row["total"]
@@ -132,7 +154,16 @@ def process(engine):
             with (tmp / "whole.pcm").open("wb") as f:
                 for i in range(n + 1):
                     if i:
-                        f.write(bytes(int(engine.sr * 0.12) * 2))
+                        samples = int(engine.sr * 0.12)
+                        if opts.get("smart_pause"):
+                            samples = gap(
+                                tmp / f"{i - 1}.pcm",
+                                tmp / f"{i}.pcm",
+                                parts[i - 1],
+                                engine.sr,
+                                row["speed"],
+                            )
+                        f.write(bytes(samples * 2))
                     with (tmp / f"{i}.pcm").open("rb") as p:
                         shutil.copyfileobj(p, f)
             ff(
@@ -246,6 +277,7 @@ def heartbeat():
 
 def recover():
     with db(True) as c:
+        c.execute("DELETE FROM monitor")
         c.execute("UPDATE jobs SET status='pending' WHERE status='processing'")
 
 
