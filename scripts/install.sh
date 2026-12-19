@@ -18,5 +18,4 @@ from modelscope import snapshot_download
 snapshot_download('FunAudioLLM/Fun-CosyVoice3-0.5B-2512',local_dir='/models/cosy')
 snapshot_download('iic/speech_paraformer-large_asr_nat-zh-cn-16k-common-vocab8404-pytorch',local_dir='/models/asr')
 "
-docker compose up -d
-bash scripts/check.sh
+bash scripts/start.sh

@@ -58,6 +58,8 @@ curl -f -H "$AUTH" "$BASE/audio/替换为任务ID.mp3" -o output.mp3
 
 ## 运维
 
+已有镜像和模型时运行 `bash scripts/start.sh`，不构建、不拉取、不重新下载模型。若 Docker 默认地址池耗尽，脚本通过 iproute2 和 docker network inspect 排除当前路由及已配置的网络，生成本机专用 compose.override.yaml，为项目指定私有 /28 子网。保留此文件，不要复制到其他主机。未连接的 VPN 或未出现在路由表中的预留网段无法自动识别，可根据现场规划调整。恢复自动分配前请先停止项目并备份覆盖文件。
+
 ~~~bash
 docker compose logs --tail 100 worker api
 bash scripts/check.sh
